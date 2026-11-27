@@ -1,0 +1,6 @@
+__pycache__/
+*.log
+.DS_Store
+.vercel
+.omc/
+.claude/

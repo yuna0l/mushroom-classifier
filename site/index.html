@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>버섯 판별기</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<style>
+:root {
+  --bg: #f7f5f0; --card: #ffffff; --ink: #1f2420; --muted: #6b716c; --line: #e3e0d8;
+  --edible: #2f7d4f; --edible-bg: #e6f2ea; --poison: #b8372f; --poison-bg: #f8e6e4; --accent: #5a4632;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161917; --card: #1f2321; --ink: #ecebe6; --muted: #9da39e; --line: #313633;
+    --edible: #6cc590; --edible-bg: #1d3226; --poison: #f07c72; --poison-bg: #3a2220; --accent: #d9c3a5; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 "Noto Sans KR", system-ui, sans-serif; }
+main { max-width: 880px; margin: 0 auto; padding: 40px 16px 80px; }
+h1 { font-size: 2rem; margin: 0 0 4px; letter-spacing: -0.02em; }
+h2 { font-size: 1.25rem; margin: 56px 0 16px; }
+.sub { color: var(--muted); margin: 0 0 28px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+#drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  min-height: 220px; border: 2px dashed var(--line); border-radius: 14px; cursor: pointer; text-align: center;
+  color: var(--muted); transition: border-color .15s, background .15s; padding: 16px; }
+#drop:hover, #drop.over, #drop:focus-visible { border-color: var(--accent); background: var(--card); outline: none; }
+#drop strong { color: var(--ink); }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+@media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+#preview { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; background: var(--line); }
+.verdict { font-size: 1.6rem; font-weight: 700; margin: 4px 0 12px; }
+.bar { height: 12px; border-radius: 6px; background: var(--edible-bg); overflow: hidden; margin: 6px 0 2px; }
+.bar > i { display: block; height: 100%; background: var(--poison); transition: width .4s; }
+.legend { display: flex; justify-content: space-between; font-size: .85rem; color: var(--muted); }
+.warn { margin-top: 16px; padding: 12px 14px; border-radius: 10px; background: var(--poison-bg); color: var(--poison); font-size: .9rem; }
+.edible { color: var(--edible); } .poison { color: var(--poison); }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+@media (max-width: 640px) { .steps { grid-template-columns: 1fr; } }
+.steps .card h3 { margin: 0 0 6px; font-size: 1rem; }
+.steps .card p { margin: 0; color: var(--muted); font-size: .92rem; }
+table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+th, td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: right; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--muted); font-weight: 500; font-size: .85rem; }
+tr.best td { font-weight: 700; }
+.charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 16px; }
+@media (max-width: 640px) { .charts { grid-template-columns: 1fr; } }
+.charts h4 { margin: 0 0 4px; font-size: .9rem; }
+.charts svg { width: 100%; height: auto; display: block; }
+.key { font-size: .8rem; color: var(--muted); margin-top: 8px; }
+.key b { display: inline-block; width: 12px; height: 3px; vertical-align: middle; margin: 0 4px 0 10px; }
+.species { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 640px) { .species { grid-template-columns: 1fr; } }
+.species ul { margin: 0; padding-left: 18px; font-style: italic; font-size: .92rem; columns: 1; }
+footer { margin-top: 56px; color: var(--muted); font-size: .85rem; }
+.hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🍄 버섯 판별기</h1>
+  <p class="sub">사진 한 장으로 독버섯인지 식용버섯인지 CNN이 판별합니다. 모든 연산은 브라우저 안에서 이루어지고, 사진은 어디에도 업로드되지 않습니다.</p>
+
+  <label id="drop" tabindex="0">
+    <strong>버섯 사진을 끌어다 놓거나 클릭해서 선택</strong>
+    <span>JPG · PNG</span>
+    <input id="file" type="file" accept="image/*" class="hidden">
+  </label>
+
+  <div id="result" class="grid hidden">
+    <img id="preview" alt="선택한 버섯 사진">
+    <div class="card">
+      <div style="color:var(--muted);font-size:.9rem">판별 결과</div>
+      <div id="verdict" class="verdict">…</div>
+      <div class="bar"><i id="pbar" style="width:0"></i></div>
+      <div class="legend"><span class="edible">식용</span><span id="pval"></span><span class="poison">독</span></div>
+      <div id="species" style="margin-top:12px;font-size:.9rem;color:var(--muted)"></div>
+      <div class="warn">⚠️ 학습용 모델입니다. 결과와 관계없이 야생 버섯은 절대 먹지 마세요. 정확한 판별은 전문가에게 맡겨야 합니다.</div>
+    </div>
+  </div>
+
+  <h2>프로젝트 과정</h2>
+  <div class="steps">
+    <div class="card"><h3>1 · 데이터</h3><p id="datatext">식용 15종, 독버섯 13종의 실제 관찰 사진(iNaturalist)을 종마다 70/15/15로 학습·검증·테스트에 나눴습니다.</p></div>
+    <div class="card"><h3>2 · 문제 발견</h3><p>배경이 복잡한 야외 사진이라, 직접 설계한 CNN은 증강을 넣어도 정확도가 약 60%에 머물렀고 독버섯을 식용으로 오분류하는 경우가 많았습니다.</p></div>
+    <div class="card"><h3>3 · 개선</h3><p>사전학습된 MobileNetV3로 전이학습하고, 식용/독을 바로 맞히는 대신 28종을 먼저 분류한 뒤 독버섯 종의 확률을 합산하도록 바꿔 독버섯 놓침을 29장 → 20장으로 줄였습니다.</p></div>
+  </div>
+
+  <h2>데이터 증강 예시</h2>
+  <div class="card" style="display:flex;gap:20px;align-items:center;flex-wrap:wrap">
+    <img src="aug_example.jpg" alt="원본, 좌우 반전, AutoEncoder 변형 이미지 예시 4쌍" style="width:100%;max-width:300px;border-radius:8px">
+    <p style="flex:1;min-width:220px;margin:0;color:var(--muted);font-size:.92rem">
+      왼쪽부터 <b style="color:var(--ink)">원본 · 좌우 반전 · AutoEncoder 변형</b>.<br>
+      AutoEncoder로 사진을 압축한 잠재공간에 작은 노이즈를 넣고 다시 복원해, 형태는 유지하면서 색·질감이 조금 다른 이미지를 만들었습니다.
+      학습 사진 976장에서 2,604장을 만들어 전체 4,000장을 맞췄습니다.</p>
+  </div>
+
+  <h2>결과 비교<span style="font-weight:400;color:var(--muted);font-size:.9rem">(테스트셋)</span></h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>모델</th><th>정확도</th><th>독버섯 재현율</th><th>독→식용 오분류</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p class="key" style="margin-top:12px">독버섯 재현율 = 실제 독버섯 중 독버섯으로 맞힌 비율. 독버섯을 식용으로 잘못 판단하는 경우가 가장 위험하므로 따로 봅니다.</p>
+  </div>
+  <div class="charts" id="charts"></div>
+  <div class="key"><b style="background:var(--accent)"></b>학습 정확도<b style="background:var(--poison)"></b>검증 정확도</div>
+
+  <h2>학습한 버섯 종</h2>
+  <div class="species card">
+    <div><h3 class="edible" style="margin:0 0 8px;font-size:1rem">식용</h3><ul id="sp-edible"></ul></div>
+    <div><h3 class="poison" style="margin:0 0 8px;font-size:1rem">독</h3><ul id="sp-poison"></ul></div>
+  </div>
+
+  <footer>김유나 · 독버섯·식용버섯 이미지 분류 · PyTorch로 학습 → ONNX 변환 → onnxruntime-web으로 브라우저 추론</footer>
+</main>
+
+<script>
+const NAMES = { cnn_noaug: "CNN (실제 사진만, 증강 없음)", cnn_aug: "CNN + 증강 (4,000장)", mobilenet: "MobileNetV3 전이학습 (4,000장)",
+  mobilenet_species: "MobileNetV3 28종 분류 → 식용/독 합산" };
+let meta, session;
+
+async function init() {
+  meta = await (await fetch("metrics.json")).json();
+  const pct = v => (v * 100).toFixed(1) + "%";
+  document.getElementById("rows").innerHTML = Object.entries(meta.results).map(([k, r]) =>
+    `<tr class="${k === meta.deployed ? "best" : ""}"><td>${NAMES[k]}</td><td>${pct(r.acc)}</td>` +
+    `<td>${pct(r.poison_recall)}</td><td>${r.confusion[1][0]}장 / ${r.confusion[1][0] + r.confusion[1][1]}장</td></tr>`).join("");
+  document.getElementById("charts").innerHTML = Object.entries(meta.results).map(([k, r]) =>
+    `<div class="card"><h4>${NAMES[k]}</h4>${chart(r.history)}</div>`).join("");
+  const n = meta.n_images;
+  document.getElementById("datatext").textContent =
+    `식용 ${meta.species.edible.length}종, 독버섯 ${meta.species.poisonous.length}종의 실제 관찰 사진(iNaturalist) ${n.train + n.val + n.test}장에 ` +
+    `반전·AutoEncoder 변형 ${meta.n_augmented}장을 더해 총 ${meta.n_total.toLocaleString()}장으로 구성했습니다. 증강은 학습 사진(${n.train}장)에서만 만들고, 검증 ${n.val} · 테스트 ${n.test}장은 원본만 썼습니다.`;
+  const li = a => a.map(s => `<li>${s.replace("_", " ")}</li>`).join("");
+  document.getElementById("sp-edible").innerHTML = li(meta.species.edible);
+  document.getElementById("sp-poison").innerHTML = li(meta.species.poisonous);
+  session = await ort.InferenceSession.create("model.onnx");
+}
+
+function chart(h) {
+  const W = 240, H = 130, P = 22, lo = 0.4;
+  const x = i => P + (i / (h.length - 1)) * (W - P - 6), y = v => 8 + (1 - (v - lo) / (1 - lo)) * (H - 8 - P);
+  const line = (key, color) => `<polyline fill="none" stroke="${color}" stroke-width="2" points="${h.map((e, i) => `${x(i)},${y(Math.max(lo, e[key]))}`).join(" ")}"/>`;
+  const grid = [0.4, 0.6, 0.8, 1].map(v => `<line x1="${P}" x2="${W - 6}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="0" y="${y(v) + 4}" font-size="9" fill="var(--muted)">${v * 100}</text>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="에폭별 학습·검증 정확도">${grid}${line("train_acc", "var(--accent)")}${line("val_acc", "var(--poison)")}<text x="${W - 6}" y="${H - 4}" font-size="9" fill="var(--muted)" text-anchor="end">epoch ${h.length}</text></svg>`;
+}
+
+async function classify(file) {
+  const url = URL.createObjectURL(file);
+  const img = document.getElementById("preview");
+  img.src = url; await img.decode();
+  document.getElementById("result").classList.remove("hidden");
+  document.getElementById("verdict").textContent = "분석 중…";
+
+  // 학습 때와 같은 전처리: 256×256 → 224×224 두 단계 리사이즈 → ImageNet 평균/표준편차로 정규화
+  const S = meta.size, mid = new OffscreenCanvas(256, 256), mctx = mid.getContext("2d");
+  mctx.imageSmoothingQuality = "high"; mctx.drawImage(img, 0, 0, 256, 256);
+  const c = new OffscreenCanvas(S, S), ctx = c.getContext("2d");
+  ctx.imageSmoothingQuality = "high"; ctx.drawImage(mid, 0, 0, S, S);
+  const px = ctx.getImageData(0, 0, S, S).data, data = new Float32Array(3 * S * S);
+  for (let i = 0; i < S * S; i++)
+    for (let ch = 0; ch < 3; ch++) data[ch * S * S + i] = (px[i * 4 + ch] / 255 - meta.mean[ch]) / meta.std[ch];
+
+  const out = await session.run({ input: new ort.Tensor("float32", data, [1, 3, S, S]) });
+  const [a, b] = out.logits.data, pPoison = 1 / (1 + Math.exp(a - b));
+  const v = document.getElementById("verdict");
+  v.textContent = pPoison >= 0.5 ? "☠️ 독버섯으로 보입니다" : "🌿 식용버섯으로 보입니다";
+  v.className = "verdict " + (pPoison >= 0.5 ? "poison" : "edible");
+  document.getElementById("pbar").style.width = (pPoison * 100) + "%";
+  document.getElementById("pval").textContent = `독일 확률 ${(pPoison * 100).toFixed(1)}%`;
+  const sp = document.getElementById("species");
+  if (out.species) {  // 종 분류 모델일 때만 있는 출력
+    const p = out.species.data, top = [...p.keys()].sort((i, j) => p[j] - p[i]).slice(0, 3);
+    sp.innerHTML = "가장 비슷한 종: " + top.map(i => `<i>${meta.species_order[i].replace("_", " ")}</i> ${(p[i] * 100).toFixed(0)}%`).join(" · ");
+  } else sp.textContent = "";
+}
+
+const drop = document.getElementById("drop"), input = document.getElementById("file");
+input.onchange = () => input.files[0] && classify(input.files[0]);
+drop.onkeydown = e => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), input.click());
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && classify(e.dataTransfer.files[0]); };
+init().catch(e => { document.querySelector(".sub").textContent = "모델을 불러오지 못했습니다: " + e.message; });
+</script>
+</body>
+</html>
